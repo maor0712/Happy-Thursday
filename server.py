@@ -22,6 +22,7 @@ def get(c,k,default=''):
 def put(c,k,v): c.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',(k,v))
 def isopen(c):
  n=now(); mode=get(c,'mode:'+week()); return mode=='open' or (mode!='closed' and n.weekday()==3 and n.strftime('%H:%M')<get(c,'cutoff','10:30'))
+def hidden(c): return [r for r in RESTAURANTS if get(c,'hidden:'+r)=='1']
 def oneline(s): return ', '.join(x for x in (l.strip(' \t,') for l in str(s).splitlines()) if x)
 def signature(s): return hmac.digest(SECRET,s.encode(),'sha256').hex()
 IMG=re.compile(r'data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)')
@@ -57,7 +58,7 @@ class Handler(BaseHTTPRequestHandler):
    if row:
     self.send_response(200); self.send_header('Content-Type',row[0]); self.send_header('Content-Length',str(len(row[1]))); self.send_header('Cache-Control','public, max-age=31536000, immutable'); self.send_header('X-Content-Type-Options','nosniff'); self.end_headers(); self.wfile.write(row[1]); return
   with db() as c:
-   if self.path=='/api/status': return self.reply({'week':week(),'open':isopen(c),'cutoff':get(c,'cutoff','10:30'),'menus':menus(c),'admin':self.admin()})
+   if self.path=='/api/status': return self.reply({'week':week(),'open':isopen(c),'cutoff':get(c,'cutoff','10:30'),'menus':menus(c),'hidden':hidden(c),'admin':self.admin()})
    if self.path.startswith('/api/orders') and self.admin():
     from urllib.parse import urlparse,parse_qs
     w=parse_qs(urlparse(self.path).query).get('week',[week()])[0]; return self.reply({'orders':[dict(r) for r in c.execute('SELECT * FROM orders WHERE week=? ORDER BY id',(w,))],'weeks':[r[0] for r in c.execute('SELECT DISTINCT week FROM orders ORDER BY week DESC')]})
@@ -76,6 +77,7 @@ class Handler(BaseHTTPRequestHandler):
      if not isopen(c): return self.reply({'error':'ההזמנות סגורות'},409)
      n=str(d.get('name','')).strip(); m=oneline(d.get('meal','')); r=d.get('restaurant')
      if not n or len(n)>80 or not m or len(m)>1000 or r not in RESTAURANTS: return self.reply({'error':'יש למלא את כל השדות'},400)
+     if r in hidden(c): return self.reply({'error':'לא ניתן להזמין מהמסעדה הזו כרגע'},409)
      c.execute('INSERT INTO orders(week,name,restaurant,meal) VALUES (?,?,?,?)',(week(),n,r,m)); c.commit(); return self.reply({'ok':True})
     if not self.admin(): return self.reply({'error':'אין הרשאה'},403)
     if p=='/api/mode' and d.get('mode') in ['open','closed','auto']: put(c,'mode:'+week(),d['mode'])
@@ -83,6 +85,7 @@ class Handler(BaseHTTPRequestHandler):
     elif p=='/api/menu' and d.get('restaurant') in RESTAURANTS:
      if c.execute('SELECT COUNT(*) FROM menu_images WHERE restaurant=?',(d['restaurant'],)).fetchone()[0]>=MAX_IMAGES: return self.reply({'error':f'אפשר עד {MAX_IMAGES} תמונות לכל מסעדה'},400)
      if not add_image(c,d['restaurant'],d.get('image')): return self.reply({'error':'תמונה לא תקינה'},400)
+    elif p=='/api/visibility' and d.get('restaurant') in RESTAURANTS: put(c,'hidden:'+d['restaurant'],'1' if d.get('hidden') else '')
     elif p=='/api/menu/delete': c.execute('DELETE FROM menu_images WHERE id=?',(int(d['id']),))
     elif p=='/api/delete': c.execute('DELETE FROM orders WHERE id=?',(int(d['id']),))
     elif p=='/api/edit':
