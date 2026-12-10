@@ -22,6 +22,7 @@ def get(c,k,default=''):
 def put(c,k,v): c.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',(k,v))
 def isopen(c):
  n=now(); mode=get(c,'mode:'+week()); return mode=='open' or (mode!='closed' and n.weekday()==3 and n.strftime('%H:%M')<get(c,'cutoff','10:30'))
+def oneline(s): return ', '.join(x for x in (l.strip(' \t,') for l in str(s).splitlines()) if x)
 def signature(s): return hmac.digest(SECRET,s.encode(),'sha256').hex()
 IMG=re.compile(r'data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)')
 MAX_IMAGES=10
@@ -73,7 +74,7 @@ class Handler(BaseHTTPRequestHandler):
    with db() as c:
     if p=='/api/order':
      if not isopen(c): return self.reply({'error':'ההזמנות סגורות'},409)
-     n=str(d.get('name','')).strip(); m=str(d.get('meal','')).strip(); r=d.get('restaurant')
+     n=str(d.get('name','')).strip(); m=oneline(d.get('meal','')); r=d.get('restaurant')
      if not n or len(n)>80 or not m or len(m)>1000 or r not in RESTAURANTS: return self.reply({'error':'יש למלא את כל השדות'},400)
      c.execute('INSERT INTO orders(week,name,restaurant,meal) VALUES (?,?,?,?)',(week(),n,r,m)); c.commit(); return self.reply({'ok':True})
     if not self.admin(): return self.reply({'error':'אין הרשאה'},403)
@@ -85,7 +86,7 @@ class Handler(BaseHTTPRequestHandler):
     elif p=='/api/menu/delete': c.execute('DELETE FROM menu_images WHERE id=?',(int(d['id']),))
     elif p=='/api/delete': c.execute('DELETE FROM orders WHERE id=?',(int(d['id']),))
     elif p=='/api/edit':
-     n=str(d.get('name','')).strip(); m=str(d.get('meal','')).strip(); r=d.get('restaurant')
+     n=str(d.get('name','')).strip(); m=oneline(d.get('meal','')); r=d.get('restaurant')
      if not n or len(n)>80 or not m or len(m)>1000 or r not in RESTAURANTS: return self.reply({'error':'פרטים לא תקינים'},400)
      c.execute('UPDATE orders SET name=?,restaurant=?,meal=? WHERE id=?',(n,r,m,int(d['id'])))
     else: return self.reply({'error':'בקשה לא תקינה'},400)
