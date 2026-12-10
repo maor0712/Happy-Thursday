@@ -13,7 +13,7 @@ RESTAURANTS=['שווארמה','פרנה','חומוס']
 def db():
  c=sqlite3.connect(DB); c.row_factory=sqlite3.Row; return c
 with db() as c:
- c.executescript('CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY, week TEXT, name TEXT, restaurant TEXT, meal TEXT); CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);')
+ c.executescript('CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY, week TEXT, name TEXT, restaurant TEXT, meal TEXT); CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT); CREATE TABLE IF NOT EXISTS menu_images(id INTEGER PRIMARY KEY AUTOINCREMENT, restaurant TEXT, mime TEXT, data BLOB);')
 def now(): return datetime.now(ZoneInfo('Asia/Jerusalem'))
 def week():
  n=now(); return (n.date()-timedelta(days=(n.weekday()-3)%7)).isoformat()
@@ -23,6 +23,20 @@ def put(c,k,v): c.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',(k,v))
 def isopen(c):
  n=now(); mode=get(c,'mode:'+week()); return mode=='open' or (mode!='closed' and n.weekday()==3 and n.strftime('%H:%M')<get(c,'cutoff','10:30'))
 def signature(s): return hmac.digest(SECRET,s.encode(),'sha256').hex()
+IMG=re.compile(r'data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)')
+MAX_IMAGES=10
+def add_image(c,r,v):
+ m=IMG.fullmatch(v) if isinstance(v,str) and len(v)<=6_000_000 else None
+ if not m: return False
+ c.execute('INSERT INTO menu_images(restaurant,mime,data) VALUES (?,?,?)',(r,'image/'+m[1],base64.b64decode(m[2],validate=True))); return True
+def menus(c): return {r:[x[0] for x in c.execute('SELECT id FROM menu_images WHERE restaurant=? ORDER BY id',(r,))] for r in RESTAURANTS}
+with db() as c:
+ for r in RESTAURANTS:
+  v=get(c,'menu:'+r)
+  if v:
+   try: add_image(c,r,v)
+   except ValueError: pass
+  c.execute('DELETE FROM settings WHERE key=?',('menu:'+r,))
 class Handler(BaseHTTPRequestHandler):
  def admin(self):
   try:
@@ -35,8 +49,14 @@ class Handler(BaseHTTPRequestHandler):
  def do_GET(self):
   if self.path=='/':
    b=(ROOT/'index.html').read_bytes(); self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.end_headers(); self.wfile.write(b); return
+  if self.path.startswith('/menu/'):
+   with db() as c:
+    try: row=c.execute('SELECT mime,data FROM menu_images WHERE id=?',(int(self.path[6:]),)).fetchone()
+    except ValueError: row=None
+   if row:
+    self.send_response(200); self.send_header('Content-Type',row[0]); self.send_header('Content-Length',str(len(row[1]))); self.send_header('Cache-Control','public, max-age=31536000, immutable'); self.send_header('X-Content-Type-Options','nosniff'); self.end_headers(); self.wfile.write(row[1]); return
   with db() as c:
-   if self.path=='/api/status': return self.reply({'week':week(),'open':isopen(c),'cutoff':get(c,'cutoff','10:30'),'menus':{r:get(c,'menu:'+r) for r in RESTAURANTS},'admin':self.admin()})
+   if self.path=='/api/status': return self.reply({'week':week(),'open':isopen(c),'cutoff':get(c,'cutoff','10:30'),'menus':menus(c),'admin':self.admin()})
    if self.path.startswith('/api/orders') and self.admin():
     from urllib.parse import urlparse,parse_qs
     w=parse_qs(urlparse(self.path).query).get('week',[week()])[0]; return self.reply({'orders':[dict(r) for r in c.execute('SELECT * FROM orders WHERE week=? ORDER BY id',(w,))],'weeks':[r[0] for r in c.execute('SELECT DISTINCT week FROM orders ORDER BY week DESC')]})
@@ -60,9 +80,9 @@ class Handler(BaseHTTPRequestHandler):
     if p=='/api/mode' and d.get('mode') in ['open','closed','auto']: put(c,'mode:'+week(),d['mode'])
     elif p=='/api/cutoff' and re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',str(d.get('cutoff',''))): put(c,'cutoff',d['cutoff'])
     elif p=='/api/menu' and d.get('restaurant') in RESTAURANTS:
-     v=d.get('image',''); match=re.fullmatch(r'data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)',v) if v else None
-     if v and (not match or len(v)>6_000_000): return self.reply({'error':'תמונה לא תקינה'},400)
-     put(c,'menu:'+d['restaurant'],v)
+     if c.execute('SELECT COUNT(*) FROM menu_images WHERE restaurant=?',(d['restaurant'],)).fetchone()[0]>=MAX_IMAGES: return self.reply({'error':f'אפשר עד {MAX_IMAGES} תמונות לכל מסעדה'},400)
+     if not add_image(c,d['restaurant'],d.get('image')): return self.reply({'error':'תמונה לא תקינה'},400)
+    elif p=='/api/menu/delete': c.execute('DELETE FROM menu_images WHERE id=?',(int(d['id']),))
     elif p=='/api/delete': c.execute('DELETE FROM orders WHERE id=?',(int(d['id']),))
     elif p=='/api/edit':
      n=str(d.get('name','')).strip(); m=str(d.get('meal','')).strip(); r=d.get('restaurant')
